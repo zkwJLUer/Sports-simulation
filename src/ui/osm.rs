@@ -296,7 +296,7 @@ impl App {
             );
             if compact {
                 ui.horizontal_wrapped(|ui| {
-                    #[cfg(not(target_os = "android"))]
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if ui.button("浏览…").clicked() {
                         if let Some(p) = rfd::FileDialog::new()
                             .add_filter("OSM", &["osm", "xml", "pbf"])
@@ -314,7 +314,7 @@ impl App {
                     }
                 });
             } else {
-                #[cfg(not(target_os = "android"))]
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if ui.button("浏览…").clicked() {
                     if let Some(p) = rfd::FileDialog::new()
                         .add_filter("OSM", &["osm", "xml", "pbf"])

@@ -13,11 +13,15 @@ pub fn data_dir() -> std::path::PathBuf {
     if let Some(path) = TEST_DATA_DIR.with(|p| p.borrow().clone()) {
         return path;
     }
+    #[cfg(target_os = "ios")]
+    {
+        crate::ios::data_dir()
+    }
     #[cfg(target_os = "android")]
     {
         crate::android::data_dir()
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         std::env::current_exe()
             .ok()

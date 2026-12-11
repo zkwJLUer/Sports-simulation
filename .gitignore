@@ -61,3 +61,10 @@ docs/_preview.png
 
 # 本地 APK 打包中间产物
 /android/local-package/
+
+# iOS 构建产物
+ios/RustLib/
+ios/build/
+*.ipa
+*.xcarchive
+DerivedData/

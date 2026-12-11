@@ -29,6 +29,9 @@ mod ui;
 #[cfg(all(target_os = "android", feature = "android"))]
 mod android;
 
+#[cfg(target_os = "ios")]
+pub mod ios;
+
 #[cfg(feature = "gui")]
 pub fn run_gui(options: eframe::NativeOptions) -> eframe::Result<()> {
     eframe::run_native(

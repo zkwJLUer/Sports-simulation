@@ -310,13 +310,27 @@ impl App {
             chrono::Local::now().format("%Y%m%d-%H%M%S")
         );
 
+        #[cfg(target_os = "ios")]
+        {
+            match crate::ios::save_export(&default_name, &json) {
+                Some(path) => {
+                    self.profiles_page.status = format!(
+                        "已导出到 Documents/{}",
+                        path.file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    );
+                }
+                None => self.profiles_page.status = "导出失败：沙盒写入被拒".into(),
+            }
+        }
         #[cfg(target_os = "android")]
         {
             crate::android::start_pick_write(&default_name, &json);
             self.profiles_page.pending = Some(PendingXfer::Export(json));
             self.profiles_page.status = "请在系统对话框中选择保存位置…".into();
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let _ = &json;
             let Some(path) = rfd::FileDialog::new()
@@ -342,6 +356,24 @@ impl App {
 
     /// 导入：同样分平台处理。
     fn import_profiles(&mut self, book: &mut ProfileBook) {
+        #[cfg(target_os = "ios")]
+        {
+            let path = match crate::ios::pick_export("json") {
+                Some(p) => p,
+                None => {
+                    self.profiles_page.status = "Documents 里没有 .json 档位文件".into();
+                    return;
+                }
+            };
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.profiles_page.status = format!("读取文件失败：{e}");
+                    return;
+                }
+            };
+            Self::apply_import(book, &text, &mut self.profiles_page.status);
+        }
         #[cfg(target_os = "android")]
         {
             crate::android::start_pick_read();
@@ -349,7 +381,7 @@ impl App {
             self.profiles_page.status = "请在系统对话框中选择档位文件…".into();
             let _ = book;
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let Some(path) = rfd::FileDialog::new()
                 .add_filter("JSON", &["json"])

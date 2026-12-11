@@ -1,0 +1,173 @@
+name: Build iOS IPA
+
+# 云端出 ipa：跟着 macOS runner 跑，Windows 本机什么都不用装
+on:
+  workflow_dispatch:
+    inputs:
+      signing:
+        description: '未签名(给 Sideloadly 自签) / 已签名(用仓库 secrets 里的证书)'
+        required: true
+        default: unsigned
+        type: choice
+        options: [unsigned, signed]
+      method:
+        description: '签名方式（signing=signed 时生效）'
+        required: true
+        default: development
+        type: choice
+        options: [development, ad-hoc, app-store]
+  push:
+    branches: [main, master]
+    paths-ignore: ['**.md', 'docs/**']
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+
+      - name: 解析 crate / Xcode 工程信息
+        id: meta
+        run: |
+          set -euo pipefail
+          LIB=$(awk '/^\[lib\]/{f=1;next} /^\[/{f=0} f&&/^name[[:space:]]*=/{gsub(/[",]/,"");split($0,a,"=");gsub(/ /,"",a[2]);print a[2];exit}' Cargo.toml)
+          if [ -z "$LIB" ]; then
+            LIB=$(awk -F'"' '/^\[package\]/{f=1;next} /^\[/{f=0} f&&/^name[[:space:]]*=/{print $2;exit}' Cargo.toml | tr '-' '_')
+          fi
+          if ! grep -q staticlib Cargo.toml; then
+            echo "::error::Cargo.toml 缺 staticlib，先在 Windows 上跑 scripts/prepare-repo.ps1"
+            exit 1
+          fi
+          [ -f project.yml ] || { echo "::error::缺 project.yml，先跑 prepare-repo"; exit 1; }
+          PROJ=$(ls -d *.xcodeproj 2>/dev/null | head -1 || true)
+          echo "lib=$LIB" >> "$GITHUB_OUTPUT"
+          echo "proj=${PROJ:-__GEN__}" >> "$GITHUB_OUTPUT"
+          echo "lib = $LIB"
+
+      - name: 编译 Rust（device）
+        run: |
+          set -eux
+          cargo build --release --target aarch64-apple-ios --lib
+          ls -lh "target/aarch64-apple-ios/release/lib${{ steps.meta.outputs.lib }}.a"
+
+      - name: 编译 Rust（模拟器）
+        run: |
+          set -eux
+          if [ "$(uname -m)" = "arm64" ]; then T=aarch64-apple-ios-sim; else T=x86_64-apple-ios; fi
+          cargo build --release --target "$T" --lib
+          ls -lh "target/$T/release/lib${{ steps.meta.outputs.lib }}.a"
+
+      - name: 打 xcframework
+        run: |
+          set -eux
+          LIB="${{ steps.meta.outputs.lib }}"
+          if [ "$(uname -m)" = "arm64" ]; then T=aarch64-apple-ios-sim; else T=x86_64-apple-ios; fi
+          mkdir -p ios/RustLib
+          rm -rf "ios/RustLib/$LIB.xcframework"
+          xcodebuild -create-xcframework \
+            -library "target/aarch64-apple-ios/release/lib$LIB.a" \
+            -library "target/$T/release/lib$LIB.a" \
+            -output "ios/RustLib/$LIB.xcframework"
+          find ios/RustLib -maxdepth 3 -name '*.a' -exec ls -lh {} \;
+
+      - name: xcodegen
+        run: |
+          set -eux
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          xcodegen generate --spec project.yml
+          ls -d *.xcodeproj
+
+      - name: 导入签名证书（有 secret 才执行）
+        if: ${{ github.event.inputs.signing == 'signed' }}
+        env:
+          CERT_P12: ${{ secrets.IOS_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+          PROFILE: ${{ secrets.IOS_PROFILE_BASE64 }}
+          KEYCHAIN_PWD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CERT_P12:-}" ]; then
+            echo "::error::signing=signed 但没配 secrets.IOS_CERT_P12_BASE64"
+            exit 1
+          fi
+          echo "CERT_P12=$CERT_P12" > /dev/null
+          echo "$CERT_P12" | base64 -d > /tmp/cert.p12
+          echo "$PROFILE" | base64 -d > /tmp/profile.mobileprovision || true
+          KEYCHAIN=/tmp/build.keychain-db
+          security create-keychain -p "$KEYCHAIN_PWD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PWD" "$KEYCHAIN"
+          security import /tmp/cert.p12 -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PWD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp /tmp/profile.mobileprovision ~/Library/MobileDevice/Provisioning\ Profiles/ || true
+          echo "HAS_CERT=1" >> "$GITHUB_ENV"
+
+      - name: 出未签名 ipa
+        if: ${{ github.event.inputs.signing != 'signed' }}
+        run: |
+          set -eux
+          PROJ=$(ls -d *.xcodeproj | head -1)
+          SCHEME=${PROJ%.xcodeproj}
+          xcodebuild -project "$PROJ" -scheme "$SCHEME" -configuration Release \
+            -sdk iphoneos -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO build
+          APP=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          cd dist && zip -qry "SportsSim-unsigned-${{ github.run_number }}.ipa" Payload
+          ls -lh *.ipa
+
+      - name: 出已签名 ipa
+        if: ${{ github.event.inputs.signing == 'signed' && env.HAS_CERT == '1' }}
+        env:
+          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          set -euxo pipefail
+          PROJ=$(ls -d *.xcodeproj | head -1)
+          SCHEME=${PROJ%.xcodeproj}
+          xcodebuild -project "$PROJ" -scheme "$SCHEME" -configuration Release \
+            -sdk iphoneos -archivePath "ios/build/$SCHEME.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic archive
+          sed -e "s|__TEAMID__|$TEAM_ID|g" -e "s|__METHOD__|${{ github.event.inputs.method }}|g" \
+            ios/ExportOptions.plist > ios/build/ExportOptions.plist
+          xcodebuild -exportArchive -archivePath "ios/build/$SCHEME.xcarchive" \
+            -exportOptionsPlist ios/build/ExportOptions.plist -exportPath ios/build/export
+          mkdir -p dist
+          cp ios/build/export/*.ipa "dist/SportsSim-signed-${{ github.run_number }}.ipa" || cp ios/build/export/*.ipa dist/
+          ls -lh dist/*.ipa
+
+      - name: 上传 ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa-${{ github.run_number }}
+          path: dist/*.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 上传 dSYM（排查崩溃用）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsym-${{ github.run_number }}
+          path: ios/build/**/*.dSYM
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,0 +1,75 @@
+# XcodeGen 工程描述（由 prepare-repo / build-ipa 渲染 __TOKEN__ 后使用）
+# 用法: xcodegen generate --spec project.yml
+
+name: Dongyishan
+
+options:
+  bundleIdPrefix: com.dongyishan
+  deploymentTarget:
+    iOS: "14.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  xcodeVersion: "15.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "14.0"
+    ENABLE_BITCODE: "NO"
+    DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+    CLANG_ENABLE_MODULES: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    # 命令行/CI 无证书时由脚本传 CODE_SIGNING_ALLOWED=NO 覆盖
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  Dongyishan:
+    type: application
+    platform: iOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: ios/App
+        excludes:
+          - "Info.plist"
+          - "ExportOptions.plist"
+          - "*.h"
+          - "*.md"
+    dependencies:
+      # Rust 静态库（cargo build --target aarch64-apple-ios → 打成的 xcframework）
+      - framework: ios/RustLib/sportssimulation.xcframework
+        embed: false
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreFoundation.framework
+      - sdk: CoreText.framework
+      - sdk: CoreLocation.framework
+      - sdk: CoreMotion.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: ImageIO.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: libz.tbd
+      - sdk: libc++.tbd
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "com.dongyishan.paobu"
+        PRODUCT_NAME: "Dongyishan"
+        INFOPLIST_FILE: ios/App/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: ios/App/RustBridge.h
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        SUPPORTS_MACCATALYST: "NO"
+        GENERATE_INFOPLIST_FILE: "NO"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-ObjC"
+        # 静态库里的 Rust 符号较多，关掉未使用符号剥离避免 panic 信息被裁
+        DEAD_CODE_STRIPPING: "NO"
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - "$(inherited)"
+          - "RUST_IOS=1"
